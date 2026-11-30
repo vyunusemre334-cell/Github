@@ -1,7 +1,8 @@
-name: Build mod
+name: Build Tactical Arms
 
 on:
   push:
+    branches: [ main, master ]
   workflow_dispatch:
 
 jobs:
@@ -10,6 +11,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Zip'i bul ve aç
+        run: |
+          ZIP=$(ls tacticalarms*.zip | head -n 1)
+          echo "Kullanılan zip: $ZIP"
+          unzip -oq "$ZIP" -d extracted
+          PROJECT_DIR=$(dirname "$(find extracted -maxdepth 3 -name build.gradle | head -n 1)")
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -17,68 +26,20 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: 8.8
+          gradle-version: '8.8'
 
-      - name: Unzip sources and create Gradle project
-        run: |
-          ZIP=$(ls *.zip | head -1)
-          [ -n "$ZIP" ] || { echo "Repo kokunde .zip bulunamadi"; exit 1; }
-          rm -rf _src src
-          mkdir -p _src src/main/java src/main/resources
-          unzip -q "$ZIP" -d _src
-          cp -r _src/com src/main/java/
-          cp -r _src/assets src/main/resources/ 
-          [ -d _src/data ] && cp -r _src/data src/main/resources/ || true
-          cp _src/fabric.mod.json src/main/resources/
-          cp _src/*.mixins.json src/main/resources/
+      - name: Build (jar)
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: gradle build --no-daemon 2>&1 | tee ../build.log; exit ${PIPESTATUS[0]}
 
-          cat > settings.gradle <<'EOF'
-          pluginManagement {
-              repositories {
-                  maven { url = 'https://maven.fabricmc.net/' }
-                  gradlePluginPortal()
-                  mavenCentral()
-              }
-          }
-          rootProject.name = 'tacticalarms'
-          EOF
-
-          cat > build.gradle.tpl <<'EOF'
-          plugins {
-              id 'fabric-loom' version '1.7-SNAPSHOT'
-          }
-          version = '@VER@'
-          group = 'com.tacticalarms'
-          base { archivesName = 'tacticalarms' }
-          java {
-              sourceCompatibility = JavaVersion.VERSION_21
-              targetCompatibility = JavaVersion.VERSION_21
-          }
-          tasks.withType(JavaCompile).configureEach {
-              options.encoding = 'UTF-8'
-              options.release = 21
-          }
-          dependencies {
-              minecraft "com.mojang:minecraft:1.20.6"
-              mappings @MAPPINGS@
-              modImplementation "net.fabricmc:fabric-loader:0.16.14"
-              modImplementation "net.fabricmc.fabric-api:fabric-api:0.100.8+1.20.6"
-          }
-          EOF
-
-      - name: Build jar
-        run: |
-          VER=$(jq -r .version src/main/resources/fabric.mod.json)
-          OK=0
-          for M in 'loom.layered { }' '"net.fabricmc:intermediary:1.20.6:v2"'; do
-            echo "=== Mapping denemesi: $M ==="
-            sed "s|@MAPPINGS@|$M|; s|@VER@|$VER|" build.gradle.tpl > build.gradle
-            if gradle build --no-daemon --stacktrace; then OK=1; break; fi
-            gradle --stop || true
-          done
-          [ "$OK" = 1 ]
+      - name: Sadece hataları göster
+        if: failure()
+        run: grep -n -A3 "error:" extracted/build.log | head -80
 
       - uses: actions/upload-artifact@v4
         with:
           name: tacticalarms-jar
-          path: build/libs/*.jar
+          path: |
+            ${{ env.PROJECT_DIR }}/build/libs/*.jar
+            !${{ env.PROJECT_DIR }}/build/libs/*-sources.jar
+          if-no-files-found: error
